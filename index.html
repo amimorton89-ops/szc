@@ -1,0 +1,786 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>拟态逃脱</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #121217;
+      --panel: #1c2024;
+      --ink: #f0f2e8;
+      --muted: #9aa19a;
+      --line: #3d4645;
+      --green: #83e2b2;
+      --red: #ff6d6d;
+      --amber: #ffc95c;
+      --cyan: #72c7ff;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html,
+    body {
+      height: 100%;
+      margin: 0;
+      background: radial-gradient(circle at 18% 15%, #24242a 0 18%, var(--bg) 55%);
+      color: var(--ink);
+      font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      overflow: hidden;
+    }
+
+    body {
+      display: grid;
+      grid-template-rows: auto 1fr;
+    }
+
+    .hud {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 16px;
+      align-items: center;
+      padding: 14px 18px 10px;
+      background: linear-gradient(180deg, rgba(18, 18, 23, 0.96), rgba(18, 18, 23, 0.7));
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
+    .title {
+      display: flex;
+      align-items: baseline;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 780;
+      letter-spacing: 0;
+      white-space: nowrap;
+    }
+
+    .status {
+      min-width: 0;
+      color: var(--muted);
+      font-size: 13px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      gap: 6px;
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    kbd {
+      min-width: 24px;
+      padding: 3px 6px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      border-bottom-color: rgba(0, 0, 0, 0.65);
+      border-radius: 5px;
+      background: #242b2f;
+      color: var(--ink);
+      font: inherit;
+      text-align: center;
+    }
+
+    .stage {
+      position: relative;
+      min-height: 0;
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      background: #17191d;
+      image-rendering: auto;
+    }
+
+    .overlay {
+      position: absolute;
+      inset: 0;
+      display: none;
+      place-items: center;
+      padding: 24px;
+      background: rgba(10, 12, 14, 0.58);
+    }
+
+    .overlay.is-visible {
+      display: grid;
+    }
+
+    .modal {
+      width: min(420px, 92vw);
+      padding: 22px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 8px;
+      background: rgba(27, 31, 34, 0.96);
+      box-shadow: 0 26px 70px rgba(0, 0, 0, 0.35);
+    }
+
+    .modal h2 {
+      margin: 0 0 8px;
+      font-size: 22px;
+      letter-spacing: 0;
+    }
+
+    .modal p {
+      margin: 0 0 18px;
+      color: var(--muted);
+      line-height: 1.55;
+    }
+
+    button {
+      width: 100%;
+      padding: 11px 14px;
+      border: 0;
+      border-radius: 6px;
+      background: var(--green);
+      color: #102018;
+      font: inherit;
+      font-weight: 760;
+      cursor: pointer;
+    }
+
+    @media (max-width: 720px) {
+      .hud {
+        grid-template-columns: 1fr;
+        gap: 8px;
+      }
+
+      .controls {
+        justify-content: flex-start;
+      }
+
+      .status {
+        white-space: normal;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="hud">
+    <div class="title">
+      <h1>拟态逃脱</h1>
+      <div class="status" id="status">逃出实验室。观察巡逻路线，靠近箱子、桶或吊灯按 E 拟态。</div>
+    </div>
+    <div class="controls" aria-label="controls">
+      <span><kbd>A</kbd><kbd>D</kbd> 移动</span>
+      <span><kbd>Space</kbd> 跳跃</span>
+      <span><kbd>E</kbd> 拟态</span>
+      <span><kbd>F</kbd> 近击</span>
+      <span><kbd>R</kbd> 重开</span>
+    </div>
+  </header>
+
+  <main class="stage">
+    <canvas id="game" width="1280" height="720" aria-label="side scrolling stealth game"></canvas>
+    <div class="overlay" id="overlay">
+      <section class="modal" role="dialog" aria-modal="true" aria-labelledby="resultTitle">
+        <h2 id="resultTitle">任务结束</h2>
+        <p id="resultText"></p>
+        <button id="restart">重新开始</button>
+      </section>
+    </div>
+  </main>
+
+  <script>
+    const canvas = document.getElementById("game");
+    const ctx = canvas.getContext("2d");
+    const statusEl = document.getElementById("status");
+    const overlay = document.getElementById("overlay");
+    const resultTitle = document.getElementById("resultTitle");
+    const resultText = document.getElementById("resultText");
+    const restartButton = document.getElementById("restart");
+
+    const keys = new Set();
+    const justPressed = new Set();
+
+    const world = {
+      width: 1640,
+      height: 720,
+      viewWidth: 1280,
+      viewHeight: 720,
+      gravity: 0.75,
+      floor: 646,
+      cameraX: 0,
+      state: "playing",
+      time: 0
+    };
+
+    const platforms = [
+      { x: 0, y: 646, w: 1640, h: 74 },
+      { x: 0, y: 174, w: 150, h: 28 },
+      { x: 262, y: 174, w: 588, h: 28 },
+      { x: 932, y: 174, w: 708, h: 28 },
+      { x: 374, y: 402, w: 268, h: 24 },
+      { x: 1038, y: 428, w: 190, h: 24 }
+    ];
+
+    const props = [
+      { id: "crate", label: "箱子", x: 305, y: 124, w: 56, h: 50, color: "#9a7854" },
+      { id: "barrel", label: "桶", x: 1090, y: 584, w: 46, h: 62, color: "#6b8b8d" },
+      { id: "lamp", label: "吊灯", x: 707, y: 106, w: 42, h: 68, color: "#c7b46d" }
+    ];
+
+    const exit = { x: 1516, y: 526, w: 72, h: 120 };
+    let player;
+    let guards;
+    let particles;
+    let lastTime = performance.now();
+
+    function resetGame() {
+      world.state = "playing";
+      world.time = 0;
+      world.cameraX = 0;
+      player = {
+        x: 58,
+        y: 100,
+        w: 34,
+        h: 46,
+        vx: 0,
+        vy: 0,
+        grounded: false,
+        facing: 1,
+        mimic: null,
+        suspicion: 0,
+        invuln: 0,
+        attack: 0
+      };
+      guards = [
+        { x: 520, y: 128, w: 34, h: 46, vx: 1, left: 430, right: 780, facing: 1, stunned: 0, turnWait: 0 },
+        { x: 1326, y: 600, w: 34, h: 46, vx: -1, left: 1162, right: 1460, facing: -1, stunned: 0, turnWait: 0 }
+      ];
+      particles = [];
+      overlay.classList.remove("is-visible");
+      statusEl.textContent = "逃出实验室。观察巡逻路线，靠近箱子、桶或吊灯按 E 拟态。";
+    }
+
+    function rectsOverlap(a, b) {
+      return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+    }
+
+    function solidRects() {
+      return platforms;
+    }
+
+    function moveEntity(entity) {
+      entity.x += entity.vx;
+      for (const solid of solidRects()) {
+        if (rectsOverlap(entity, solid)) {
+          if (entity.vx > 0) entity.x = solid.x - entity.w;
+          if (entity.vx < 0) entity.x = solid.x + solid.w;
+          entity.vx = 0;
+        }
+      }
+
+      entity.y += entity.vy;
+      entity.grounded = false;
+      for (const solid of solidRects()) {
+        if (rectsOverlap(entity, solid)) {
+          if (entity.vy > 0) {
+            entity.y = solid.y - entity.h;
+            entity.grounded = true;
+          }
+          if (entity.vy < 0) entity.y = solid.y + solid.h;
+          entity.vy = 0;
+        }
+      }
+
+      entity.x = Math.max(10, Math.min(world.width - entity.w - 10, entity.x));
+      entity.y = Math.min(world.floor - entity.h, entity.y);
+    }
+
+    function nearestProp() {
+      let best = null;
+      let bestDistance = 80;
+      for (const prop of props) {
+        const dx = player.x + player.w / 2 - (prop.x + prop.w / 2);
+        const dy = player.y + player.h / 2 - (prop.y + prop.h / 2);
+        const distance = Math.hypot(dx, dy);
+        if (distance < bestDistance) {
+          best = prop;
+          bestDistance = distance;
+        }
+      }
+      return best;
+    }
+
+    function canSeePlayer(guard) {
+      if (guard.stunned > 0) return false;
+      const gcx = guard.x + guard.w / 2;
+      const gy = guard.y + 14;
+      const px = player.x + player.w / 2;
+      const py = player.y + player.h / 2;
+      const ahead = guard.facing > 0 ? px > gcx : px < gcx;
+      if (!ahead) return false;
+
+      const distance = Math.abs(px - gcx);
+      const vertical = Math.abs(py - gy);
+      const range = player.mimic && Math.abs(player.vx) < 0.05 ? 72 : 215;
+      if (distance > range || vertical > 76) return false;
+
+      const vision = {
+        x: guard.facing > 0 ? gcx : gcx - range,
+        y: gy - 54,
+        w: range,
+        h: 108
+      };
+      return true;
+    }
+
+    function updatePlayer() {
+      const speed = player.mimic ? 1.15 : 3.05;
+      const movingLeft = keys.has("a") || keys.has("arrowleft");
+      const movingRight = keys.has("d") || keys.has("arrowright");
+      player.vx = 0;
+      if (movingLeft) {
+        player.vx = -speed;
+        player.facing = -1;
+      }
+      if (movingRight) {
+        player.vx = speed;
+        player.facing = 1;
+      }
+
+      if ((justPressed.has(" ") || justPressed.has("w") || justPressed.has("arrowup")) && player.grounded && !player.mimic) {
+        player.vy = -13.4;
+      }
+
+      if (justPressed.has("e")) {
+        if (player.mimic) {
+          player.mimic = null;
+          statusEl.textContent = "解除拟态。移动更快，但别暴露在光束里。";
+        } else {
+          const prop = nearestProp();
+          if (prop) {
+            player.mimic = prop.id;
+            statusEl.textContent = `拟态成${prop.label}。静止时守卫很难确认你。`;
+          } else {
+            statusEl.textContent = "附近没有可拟态物。靠近箱子、桶或吊灯再按 E。";
+          }
+        }
+      }
+
+      if (justPressed.has("f") && !player.mimic) {
+        player.attack = 10;
+        for (const guard of guards) {
+          const dx = Math.abs((player.x + player.w / 2) - (guard.x + guard.w / 2));
+          const dy = Math.abs((player.y + player.h / 2) - (guard.y + guard.h / 2));
+          if (dx < 48 && dy < 48) {
+            guard.stunned = 240;
+            burst(guard.x + 17, guard.y + 18, "#83e2b2", 14);
+            statusEl.textContent = "守卫被短暂击晕。现在撤离。";
+          }
+        }
+      }
+
+      player.vy += world.gravity;
+      moveEntity(player);
+      if (player.attack > 0) player.attack -= 1;
+      if (player.invuln > 0) player.invuln -= 1;
+    }
+
+    function updateGuards() {
+      for (const guard of guards) {
+        if (guard.stunned > 0) {
+          guard.stunned -= 1;
+          continue;
+        }
+
+        if (guard.turnWait > 0) {
+          guard.turnWait -= 1;
+          guard.vx = 0;
+          continue;
+        }
+
+        guard.vx = guard.facing * 1.35;
+        guard.x += guard.vx;
+        if (guard.x < guard.left) {
+          guard.x = guard.left;
+          guard.facing = 1;
+          guard.turnWait = 34;
+        }
+        if (guard.x > guard.right) {
+          guard.x = guard.right;
+          guard.facing = -1;
+          guard.turnWait = 34;
+        }
+      }
+    }
+
+    function updateDetection() {
+      let seen = false;
+      for (const guard of guards) {
+        if (canSeePlayer(guard)) seen = true;
+      }
+
+      if (seen) {
+        player.suspicion += player.mimic && Math.abs(player.vx) < 0.05 ? 0.55 : 1.8;
+        statusEl.textContent = player.mimic
+          ? "守卫起疑了。保持静止，等视线移开。"
+          : "被发现了。离开光束，或靠近后按 F 击晕守卫。";
+      } else {
+        player.suspicion = Math.max(0, player.suspicion - 1.35);
+      }
+
+      if (player.suspicion >= 100) {
+        endGame(false, "守卫确认了你的身份。下一次多利用拟态，别在光束里移动。");
+      }
+
+      if (rectsOverlap(player, exit)) {
+        endGame(true, "你从实验室门禁逃了出去。这个骨架已经能继续扩成第一关了。");
+      }
+    }
+
+    function burst(x, y, color, count) {
+      for (let i = 0; i < count; i += 1) {
+        particles.push({
+          x,
+          y,
+          vx: (Math.random() - 0.5) * 3,
+          vy: -Math.random() * 3,
+          life: 34 + Math.random() * 22,
+          color
+        });
+      }
+    }
+
+    function updateParticles() {
+      particles = particles.filter((p) => p.life > 0);
+      for (const p of particles) {
+        p.x += p.vx;
+        p.y += p.vy;
+        p.vy += 0.07;
+        p.life -= 1;
+      }
+    }
+
+    function endGame(won, text) {
+      if (world.state !== "playing") return;
+      world.state = won ? "won" : "lost";
+      resultTitle.textContent = won ? "逃脱成功" : "实验失败";
+      resultText.textContent = text;
+      overlay.classList.add("is-visible");
+      burst(player.x + player.w / 2, player.y + player.h / 2, won ? "#83e2b2" : "#ff6d6d", 24);
+    }
+
+    function drawBackground() {
+      const cam = world.cameraX;
+      const gradient = ctx.createLinearGradient(0, 0, 0, world.viewHeight);
+      gradient.addColorStop(0, "#1b2026");
+      gradient.addColorStop(0.56, "#171a1e");
+      gradient.addColorStop(1, "#101215");
+      ctx.fillStyle = gradient;
+      ctx.fillRect(0, 0, world.viewWidth, world.viewHeight);
+
+      ctx.save();
+      ctx.translate(-cam * 0.35, 0);
+      ctx.strokeStyle = "rgba(255,255,255,0.045)";
+      ctx.lineWidth = 1;
+      for (let x = -80; x < world.width + 240; x += 80) {
+        ctx.beginPath();
+        ctx.moveTo(x, 36);
+        ctx.lineTo(x + 20, 660);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      ctx.save();
+      ctx.translate(-cam, 0);
+      for (let x = 20; x < world.width; x += 130) {
+        ctx.fillStyle = "rgba(114,199,255,0.06)";
+        ctx.fillRect(x, 226, 42, 12);
+      }
+      ctx.restore();
+    }
+
+    function drawWorld() {
+      const cam = world.cameraX;
+      ctx.save();
+      ctx.translate(-cam, 0);
+
+      drawExit();
+      drawPlatforms();
+      for (const prop of props) drawProp(prop);
+      for (const guard of guards) drawGuard(guard);
+      drawPlayer();
+      drawParticles();
+      drawHints();
+
+      ctx.restore();
+      drawSuspicion();
+    }
+
+    function drawPlatforms() {
+      for (const p of platforms) {
+        ctx.fillStyle = "#2b3234";
+        ctx.fillRect(p.x, p.y, p.w, p.h);
+        ctx.fillStyle = "#465252";
+        ctx.fillRect(p.x, p.y, p.w, 5);
+        ctx.strokeStyle = "rgba(255,255,255,0.08)";
+        ctx.strokeRect(p.x + 0.5, p.y + 0.5, p.w - 1, p.h - 1);
+      }
+    }
+
+    function drawExit() {
+      ctx.fillStyle = "#15191d";
+      ctx.fillRect(exit.x - 10, exit.y - 8, exit.w + 20, exit.h + 8);
+      ctx.fillStyle = "#2a3537";
+      ctx.fillRect(exit.x, exit.y, exit.w, exit.h);
+      ctx.fillStyle = "#72c7ff";
+      ctx.globalAlpha = 0.22 + Math.sin(world.time * 0.006) * 0.08;
+      ctx.fillRect(exit.x + 13, exit.y + 18, exit.w - 26, exit.h - 36);
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = "#ffc95c";
+      ctx.fillRect(exit.x - 18, exit.y + 38, 10, 32);
+    }
+
+    function drawProp(prop) {
+      ctx.save();
+      ctx.fillStyle = prop.color;
+      ctx.strokeStyle = "#181a1d";
+      ctx.lineWidth = 3;
+      if (prop.id === "barrel") {
+        roundRect(prop.x, prop.y, prop.w, prop.h, 18);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = "rgba(255,255,255,0.15)";
+        ctx.fillRect(prop.x + 8, prop.y + 15, prop.w - 16, 5);
+        ctx.fillRect(prop.x + 8, prop.y + 42, prop.w - 16, 5);
+      } else if (prop.id === "lamp") {
+        ctx.fillStyle = "#697477";
+        ctx.fillRect(prop.x + 18, prop.y - 66, 6, 66);
+        ctx.beginPath();
+        ctx.moveTo(prop.x, prop.y + 4);
+        ctx.lineTo(prop.x + prop.w, prop.y + 4);
+        ctx.lineTo(prop.x + prop.w - 8, prop.y + prop.h);
+        ctx.lineTo(prop.x + 8, prop.y + prop.h);
+        ctx.closePath();
+        ctx.fillStyle = prop.color;
+        ctx.fill();
+        ctx.stroke();
+      } else {
+        ctx.fillRect(prop.x, prop.y, prop.w, prop.h);
+        ctx.strokeRect(prop.x, prop.y, prop.w, prop.h);
+        ctx.beginPath();
+        ctx.moveTo(prop.x + 8, prop.y + 8);
+        ctx.lineTo(prop.x + prop.w - 8, prop.y + prop.h - 8);
+        ctx.moveTo(prop.x + prop.w - 8, prop.y + 8);
+        ctx.lineTo(prop.x + 8, prop.y + prop.h - 8);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    function drawGuard(guard) {
+      const seenColor = canSeePlayer(guard) ? "rgba(255,109,109,0.28)" : "rgba(255,201,92,0.16)";
+      const range = 215;
+      const startX = guard.x + guard.w / 2;
+      const startY = guard.y + 14;
+      ctx.fillStyle = seenColor;
+      ctx.beginPath();
+      ctx.moveTo(startX, startY);
+      ctx.lineTo(startX + guard.facing * range, startY - 58);
+      ctx.lineTo(startX + guard.facing * range, startY + 58);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.save();
+      ctx.translate(guard.x + guard.w / 2, guard.y + guard.h / 2);
+      if (guard.stunned > 0) ctx.rotate(Math.sin(world.time * 0.03) * 0.08);
+      ctx.fillStyle = guard.stunned > 0 ? "#5b6565" : "#b9c3be";
+      roundRect(-15, -15, 30, 31, 6);
+      ctx.fill();
+      ctx.fillStyle = "#3a4448";
+      ctx.fillRect(-12, -24, 24, 12);
+      ctx.fillStyle = "#20272b";
+      ctx.fillRect(guard.facing > 0 ? 4 : -18, -8, 14, 6);
+      ctx.strokeStyle = "#121619";
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(-8, 16);
+      ctx.lineTo(-10, 25);
+      ctx.moveTo(8, 16);
+      ctx.lineTo(10, 25);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    function drawPlayer() {
+      ctx.save();
+      const cx = player.x + player.w / 2;
+      const cy = player.y + player.h / 2;
+      ctx.translate(cx, cy);
+
+      if (player.mimic) {
+        const prop = props.find((p) => p.id === player.mimic);
+        ctx.globalAlpha = 0.94;
+        ctx.fillStyle = prop.color;
+        ctx.strokeStyle = "#101315";
+        ctx.lineWidth = 3;
+        if (player.mimic === "barrel") {
+          roundRect(-18, -25, 36, 50, 15);
+          ctx.fill();
+          ctx.stroke();
+        } else if (player.mimic === "lamp") {
+          ctx.beginPath();
+          ctx.moveTo(-21, -18);
+          ctx.lineTo(21, -18);
+          ctx.lineTo(12, 24);
+          ctx.lineTo(-12, 24);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+        } else {
+          ctx.fillRect(-22, -20, 44, 40);
+          ctx.strokeRect(-22, -20, 44, 40);
+        }
+        ctx.fillStyle = "rgba(16,19,21,0.55)";
+        ctx.beginPath();
+        ctx.arc(-7, -2, 3, 0, Math.PI * 2);
+        ctx.arc(8, -2, 3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+        return;
+      }
+
+      const wobble = Math.sin(world.time * 0.02) * 2;
+      ctx.fillStyle = "#83e2b2";
+      ctx.strokeStyle = "#0b1712";
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.ellipse(0, 4 + wobble * 0.2, 19, 24 + wobble, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = "#121619";
+      ctx.beginPath();
+      ctx.arc(-7, -4, 4, 0, Math.PI * 2);
+      ctx.arc(8, -4, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "#0b1712";
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.moveTo(-8, 22);
+      ctx.quadraticCurveTo(-20, 35, -6, 37);
+      ctx.moveTo(9, 22);
+      ctx.quadraticCurveTo(24, 32, 12, 39);
+      ctx.stroke();
+
+      if (player.attack > 0) {
+        ctx.strokeStyle = "#ffc95c";
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.arc(player.facing * 21, -2, 24, -0.75, 0.75);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    function drawParticles() {
+      for (const p of particles) {
+        ctx.globalAlpha = Math.max(0, p.life / 54);
+        ctx.fillStyle = p.color;
+        ctx.fillRect(p.x - 2, p.y - 2, 4, 4);
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    function drawHints() {
+      const prop = nearestProp();
+      if (prop && !player.mimic) {
+        ctx.fillStyle = "rgba(18,22,25,0.9)";
+        roundRect(player.x - 32, player.y - 40, 96, 26, 6);
+        ctx.fill();
+        ctx.fillStyle = "#f0f2e8";
+        ctx.font = "13px system-ui";
+        ctx.fillText(`E 拟态${prop.label}`, player.x - 18, player.y - 22);
+      }
+    }
+
+    function drawSuspicion() {
+      const x = 18;
+      const y = world.viewHeight - 30;
+      const w = 220;
+      ctx.fillStyle = "rgba(0,0,0,0.36)";
+      ctx.fillRect(x, y, w, 10);
+      ctx.fillStyle = player.suspicion > 70 ? "#ff6d6d" : "#ffc95c";
+      ctx.fillRect(x, y, w * (player.suspicion / 100), 10);
+      ctx.strokeStyle = "rgba(255,255,255,0.18)";
+      ctx.strokeRect(x + 0.5, y + 0.5, w - 1, 9);
+    }
+
+    function roundRect(x, y, w, h, r) {
+      const radius = Math.min(r, w / 2, h / 2);
+      ctx.beginPath();
+      ctx.moveTo(x + radius, y);
+      ctx.lineTo(x + w - radius, y);
+      ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+      ctx.lineTo(x + w, y + h - radius);
+      ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+      ctx.lineTo(x + radius, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+      ctx.lineTo(x, y + radius);
+      ctx.quadraticCurveTo(x, y, x + radius, y);
+    }
+
+    function frame(now) {
+      const delta = Math.min(32, now - lastTime);
+      lastTime = now;
+      world.time += delta;
+
+      if (world.state === "playing") {
+        updatePlayer();
+        updateGuards();
+        updateDetection();
+        updateParticles();
+        const target = player.x + player.w / 2 - world.viewWidth / 2;
+        world.cameraX += (Math.max(0, Math.min(world.width - world.viewWidth, target)) - world.cameraX) * 0.08;
+      } else {
+        updateParticles();
+      }
+
+      drawBackground();
+      drawWorld();
+      justPressed.clear();
+      requestAnimationFrame(frame);
+    }
+
+    function resizeCanvas() {
+      const rect = canvas.getBoundingClientRect();
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      world.viewWidth = rect.width;
+      world.viewHeight = rect.height;
+      canvas.width = Math.floor(rect.width * dpr);
+      canvas.height = Math.floor(rect.height * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    window.addEventListener("resize", resizeCanvas);
+    window.addEventListener("keydown", (event) => {
+      const key = event.key.toLowerCase();
+      if ([" ", "arrowup", "arrowdown", "arrowleft", "arrowright"].includes(key)) event.preventDefault();
+      if (!keys.has(key)) justPressed.add(key);
+      keys.add(key);
+      if (key === "r") resetGame();
+    });
+    window.addEventListener("keyup", (event) => {
+      keys.delete(event.key.toLowerCase());
+    });
+    restartButton.addEventListener("click", resetGame);
+
+    resizeCanvas();
+    resetGame();
+    requestAnimationFrame(frame);
+  </script>
+</body>
+</html>
